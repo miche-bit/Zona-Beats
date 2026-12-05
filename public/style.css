@@ -1032,3 +1032,6 @@ textarea { resize: vertical; max-height: 240px; }
 .hero-acciones .info-btn { height: 32px; justify-content: center; }
 @media (min-width: 860px) { .join-hero { display: none; } }
 @media (min-width: 900px) and (min-height: 700px) { .hero-acciones { display: none; } }
+/* aviso del paso 1 cuando se paga con QvaPay: dice la moneda (QUSD) y que se sale a QvaPay a pagar */
+.buy-qvapay-aviso { margin: 10px 0 0; }
+.buy-qvapay-aviso[hidden] { display: none; }

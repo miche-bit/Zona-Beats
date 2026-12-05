@@ -23,6 +23,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { URL } = require('node:url');
+const zlib = require('node:zlib');
 
 const db = require('./db');
 const { issueStreamToken, validateStreamToken } = require('./streamAuth');
@@ -688,6 +689,8 @@ function limpiarSubidasViejas() {
       if (f === '.gitkeep') continue;
       const fp = path.join(TMP_PROCESSING, f);
       const st = fs.statSync(fp);
+      // las carpetas (como cache/) tienen su propia limpieza: unlinkSync en una carpeta falla y cortaba el resto
+      if (st.isDirectory()) continue;
       if (st.mtimeMs < limite && !f.startsWith('up-')) fs.unlinkSync(fp);
       if (f.startsWith('up-') && !db.prepare('SELECT 1 FROM uploads WHERE id = ?').get(f.slice(3, -5)) && st.mtimeMs < Date.now() - 3600 * 1000) fs.unlinkSync(fp);
     }
@@ -2345,7 +2348,7 @@ route('POST', '/api/pagos/qvapay/webhook', async (req, res) => {
   // si el importe no coincide, lo revisa el administrador
   if (Number.isFinite(monto) && monto + 0.009 < Number(order.paid_units)) {
     db.prepare("UPDATE orders SET status = 'pending', qvapay_error = ? WHERE id = ?")
-      .run(`QvaPay informó ${fmtMonto(monto, 'QVAPAY')} y el pedido era de ${fmtMonto(order.paid_units, 'QVAPAY')}.`, order.id);
+      .run(`QvaPay informó ${fmtMonto(monto, 'QVAPAY')} QUSD y el pedido era de ${fmtMonto(order.paid_units, 'QVAPAY')} QUSD.`, order.id);
     return sendJSON(res, 200, { received: true, review: true });
   }
   const r = aprobarPedido(db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id), baseUrlFrom(req));
@@ -6004,10 +6007,16 @@ function etiquetaPrecioVenta(priceCup, pago) {
   const cup = `${Number(priceCup || 0).toLocaleString('es', { maximumFractionDigits: 2 })} CUP`;
   if (!pago || pago.moneda === 'CUP') return cup;
   const dec = decimalesMoneda(pago.moneda);
-  return `${Number(pago.unidades).toLocaleString('es', { minimumFractionDigits: dec, maximumFractionDigits: dec })} ${etiquetaMoneda(pago.moneda)} (${cup})`;
+  return `${Number(pago.unidades).toLocaleString('es', { minimumFractionDigits: dec, maximumFractionDigits: dec })} ${unidadMoneda(pago.moneda)} (${cup})`;
+}
+// Nombre de la moneda junto a un importe. QvaPay es el método de pago; su moneda se llama QUSD.
+function unidadMoneda(code) {
+  return code === 'QVAPAY' ? 'QUSD' : etiquetaMoneda(code);
 }
 function etiquetaMoneda(code) {
   if (!code || code === 'CUP') return 'CUP';
+  // QvaPay es el método de pago; su moneda se llama QUSD (saldos, importes, retiros y movimientos)
+  if (code === 'QVAPAY') return 'QUSD';
   const r = ratesMap()[code];
   return (r && r.label) || ETIQUETAS_VIEJAS[code] || code;
 }
@@ -6105,7 +6114,7 @@ function movimientosProductor(producerId) {
       clave: 'venta:' + o.id, id: o.id, borrable: true,
       fecha: normalizarFecha(o.fecha), tipo: 'venta',
       titulo: `Venta · ${o.track_title}`,
-      detalle: `${etiquetaLicencia(o.license_type, o.terms_v)} · el comprador pagó ${fmtMonto(o.paid_units || o.price_cup_at_sale, o.moneda)} ${etiquetaMoneda(o.moneda)} · comisión ${o.commission_percent_at_sale || 0}%`,
+      detalle: `${etiquetaLicencia(o.license_type, o.terms_v)} · el comprador pagó ${fmtMonto(o.paid_units || o.price_cup_at_sale, o.moneda)} ${unidadMoneda(o.moneda)} · comisión ${o.commission_percent_at_sale || 0}%`,
       moneda: o.moneda, label: etiquetaMoneda(o.moneda), unidades: Number(o.producer_earning_units) || 0,
       estado: antiguo ? 'cobrada antes' : '',
     });
@@ -6119,7 +6128,7 @@ function movimientosProductor(producerId) {
       clave: 'venta:' + o.id, id: o.id, borrable: false,
       fecha: normalizarFecha(o.created_at), tipo: 'venta',
       titulo: `Venta · ${o.track_title}`,
-      detalle: `${etiquetaLicencia(o.license_type, o.terms_v)} · el comprador pagó ${fmtMonto(o.paid_units || o.price_cup_at_sale, o.moneda)} ${etiquetaMoneda(o.moneda)} · se suma cuando el administrador apruebe el pago`,
+      detalle: `${etiquetaLicencia(o.license_type, o.terms_v)} · el comprador pagó ${fmtMonto(o.paid_units || o.price_cup_at_sale, o.moneda)} ${unidadMoneda(o.moneda)} · se suma cuando el administrador apruebe el pago`,
       moneda: o.moneda, label: etiquetaMoneda(o.moneda), unidades: 0, estado: 'esperando aprobación',
     });
   }
@@ -6297,7 +6306,7 @@ function condicionesRetiro(code) {
   const cfg = configBonos();
   const r = ratesMap()[code] || {};
   const t = cfg.tasasRetiro[code] || {};
-  return { rate: Number(r.cupPerUnit) || 0, fee: Math.max(0, Number(t.fee) || 0), label: r.label || etiquetaMoneda(code) };
+  return { rate: Number(r.cupPerUnit) || 0, fee: Math.max(0, Number(t.fee) || 0), label: code === 'QVAPAY' ? 'QUSD' : (r.label || etiquetaMoneda(code)) };
 }
 
 function calcularRetiroBilletera(b, code, monto) {
@@ -7390,6 +7399,46 @@ function htmlConVistaPrevia(html, req, query) {
   return html.replace('<!--OG-->', metas);
 }
 
+// ---- Archivos de la interfaz: comprimidos y con ETag ----
+// Con datos móviles cada KB cuenta: el JS y el CSS salen con gzip (≈ 4 veces menos) y con ETag, así el
+// navegador pregunta «¿cambió?» y, si no cambió, recibe un 304 vacío en vez de volver a bajar todo.
+// Se guardan en memoria y se rehacen solos si el archivo cambia (tamaño o fecha distintos).
+const COMPRIMIBLE = /^(text\/|application\/(javascript|json|manifest\+json)|image\/svg\+xml)/;
+const cacheEstaticos = new Map(); // ruta -> { mtimeMs, size, etag, datos, gz }
+function aceptaGzip(req) { return /\bgzip\b/i.test(String(req.headers['accept-encoding'] || '')); }
+function responderComprimible(req, res, headers, datos, entrada) {
+  const h = { ...headers };
+  let cuerpo = datos;
+  if (COMPRIMIBLE.test(h['Content-Type'] || '') && datos.length > 1024) {
+    h.Vary = 'Accept-Encoding';
+    if (aceptaGzip(req)) {
+      if (entrada) { if (!entrada.gz) entrada.gz = zlib.gzipSync(datos, { level: 6 }); cuerpo = entrada.gz; }
+      else cuerpo = zlib.gzipSync(datos, { level: 6 });
+      h['Content-Encoding'] = 'gzip';
+    }
+  }
+  h['Content-Length'] = cuerpo.length;
+  res.writeHead(200, h);
+  res.end(cuerpo);
+}
+function etagCoincide(req, etag) {
+  const pedido = String(req.headers['if-none-match'] || '');
+  return Boolean(pedido) && pedido.split(',').map(x => x.trim().replace(/^W\//, '')).includes(etag.replace(/^W\//, ''));
+}
+function leerEstatico(filePath, cb) {
+  fs.stat(filePath, (err, st) => {
+    if (err || !st.isFile()) return cb(err || new Error('No es un archivo'));
+    const previa = cacheEstaticos.get(filePath);
+    if (previa && previa.mtimeMs === st.mtimeMs && previa.size === st.size) return cb(null, previa);
+    fs.readFile(filePath, (err2, datos) => {
+      if (err2) return cb(err2);
+      const entrada = { mtimeMs: st.mtimeMs, size: st.size, etag: `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`, datos, gz: null };
+      cacheEstaticos.set(filePath, entrada);
+      cb(null, entrada);
+    });
+  });
+}
+
 function serveStatic(req, res, pathname, query) {
   let baseDir = STATIC_DIRS[''];
   let relativePath = pathname;
@@ -7406,8 +7455,7 @@ function serveStatic(req, res, pathname, query) {
       if (err) return sendJSON(res, 404, { error: 'No encontrado' });
       let out = html;
       try { out = htmlConVistaPrevia(html, req, query); } catch (e) { console.error('Vista previa:', e.message); }
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-      res.end(out);
+      responderComprimible(req, res, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }, Buffer.from(out, 'utf8'));
     });
   }
 
@@ -7425,7 +7473,7 @@ function serveStatic(req, res, pathname, query) {
     return sendJSON(res, 403, { error: 'Prohibido' });
   }
 
-  fs.readFile(filePath, (err, data) => {
+  leerEstatico(filePath, (err, entrada) => {
     if (err) {
       fs.readFile(path.join(baseDir, 'index.html'), (err2, indexData) => {
         if (err2) return sendJSON(res, 404, { error: 'No encontrado' });
@@ -7446,12 +7494,20 @@ function serveStatic(req, res, pathname, query) {
       '.woff2': 'font/woff2',
       '.txt': 'text/plain; charset=utf-8',
     };
-    res.writeHead(200, {
+    const cabeceras = {
       'Content-Type': types[ext] || 'application/octet-stream',
       // las fuentes no cambian nunca (si cambian, cambia el nombre del archivo): se guardan un año
       'Cache-Control': ext === '.woff2' ? 'public, max-age=31536000, immutable' : ext === '.svg' ? 'public, max-age=86400' : 'no-cache',
-    });
-    res.end(data);
+      ETag: entrada.etag,
+    };
+    // «no-cache» = el navegador guarda el archivo pero pregunta antes de usarlo; si no cambió, 304 sin cuerpo
+    if (etagCoincide(req, entrada.etag)) {
+      const h304 = { 'Cache-Control': cabeceras['Cache-Control'], ETag: entrada.etag };
+      if (COMPRIMIBLE.test(cabeceras['Content-Type'])) h304.Vary = 'Accept-Encoding';
+      res.writeHead(304, h304);
+      return res.end();
+    }
+    responderComprimible(req, res, cabeceras, entrada.datos, entrada);
   });
 }
 

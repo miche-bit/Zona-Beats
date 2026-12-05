@@ -1211,7 +1211,9 @@
 
   const LIC_NOMBRES = { practice: 'Práctica', basic: 'Básica monetizable', premium: 'Premium', unlimited: 'Ilimitada', exclusive: 'Exclusiva', pack: 'Sample Pack' };
   const soloDigitos = (t) => String(t || '').replace(/[^0-9]/g, '');
-  const etiquetaDe = (code) => { const c = configuredCurrencies.find(x => x.code === code); return (c && c.label) || code || 'CUP'; };
+  // QvaPay es el método de pago; su moneda se llama QUSD (importes, saldos, retiros)
+  const etiquetaDe = (code) => { if (code === 'QVAPAY') return 'QUSD'; const c = configuredCurrencies.find(x => x.code === code); return (c && c.label) || code || 'CUP'; };
+  const metodoDe = (c) => c.code === 'QVAPAY' ? 'QvaPay (QUSD)' : c.label;
   const unidades = (n, code) => Number(n || 0).toLocaleString('es', { minimumFractionDigits: ZBUI.decimales(code), maximumFractionDigits: ZBUI.decimales(code) }) + ' ' + etiquetaDe(code);
   // Lo que irá a la billetera del productor (en la moneda en que pagó el comprador, menos la comisión)
   function paraProductor(o) {
@@ -1715,11 +1717,11 @@
     // el CUP es la moneda base (siempre 1): no hace falta mostrarlo como fila editable
     row.className = 'rate-row' + (isCup ? ' rate-base' : '');
     row.innerHTML = `
-      <div class="rate-row-label">${escapeHtml(rate.label)}${rate.custom ? ' <span class="custom-tag">agregado por ti</span>' : ''}</div>
+      <div class="rate-row-label">${escapeHtml(metodoDe(rate))}${rate.custom ? ' <span class="custom-tag">agregado por ti</span>' : ''}</div>
       <div class="rate-row-input-wrap">
         ${isCup
           ? `<span>Moneda base — siempre 1</span>`
-          : `<input type="text" class="rate-value" inputmode="decimal" data-code="${escapeHtml(rate.code)}" data-label="${escapeHtml(rate.label)}" placeholder="0" value="${rate.cupPerUnit || ''}" aria-label="CUP por 1 ${escapeHtml(rate.label)}"><span>CUP</span>`
+          : `<input type="text" class="rate-value" inputmode="decimal" data-code="${escapeHtml(rate.code)}" data-label="${escapeHtml(rate.label)}" placeholder="0" value="${rate.cupPerUnit || ''}" aria-label="CUP por 1 ${escapeHtml(rate.code === 'QVAPAY' ? 'QUSD' : rate.label)}"><span>CUP</span>`
         }
         ${rate.custom ? '<button type="button" class="account-remove-btn rate-remove" aria-label="Quitar método">&times;</button>' : ''}
       </div>
@@ -1781,7 +1783,7 @@
   function currencyOptionsHtml(selected) {
     const list = configuredCurrencies.slice();
     if (selected && !list.some(c => c.code === selected)) list.push({ code: selected, label: selected });
-    return list.map(c => `<option value="${escapeHtml(c.code)}" ${c.code === selected ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('');
+    return list.map(c => `<option value="${escapeHtml(c.code)}" ${c.code === selected ? 'selected' : ''}>${escapeHtml(metodoDe(c))}</option>`).join('');
   }
 
   document.getElementById('add-currency-btn').addEventListener('click', () => {
@@ -2356,7 +2358,7 @@
     cont.innerHTML = monedas.map(c => {
       const v = payoutRatesCfg[c.code] || {};
       return '<div class="payout-rate-row" data-code="' + escapeHtml(c.code) + '">' +
-        '<div class="rate-row-label">' + escapeHtml(c.label) + '</div>' +
+        '<div class="rate-row-label">' + escapeHtml(metodoDe(c)) + '</div>' +
         '<label class="mini-field"><span class="sr-only">Fee de red en ' + escapeHtml(c.label) + '</span><input type="text" class="pr-fee" inputmode="decimal" placeholder="0" value="' + (v.fee || '') + '"></label>' +
       '</div>';
     }).join('') || '<div class="empty-hint">Sin monedas configuradas.</div>';
@@ -2689,7 +2691,7 @@
         '<div class="info">' +
           '<div class="buyer">' + escapeHtml(r.producer_name || 'Productor eliminado') + '</div>' +
           '<div class="track">Plan <strong>' + (PLAN_NAMES[r.plan] || r.plan) + '</strong> · ' + r.months + (r.months === 1 ? ' mes' : ' meses') +
-            ' · ' + Number(r.amount_cup).toLocaleString('es') + ' CUP' + (r.currency && r.currency !== 'CUP' ? ' (pagó en ' + escapeHtml(r.currency) + ')' : '') + '</div>' +
+            ' · ' + Number(r.amount_cup).toLocaleString('es') + ' CUP' + (r.currency && r.currency !== 'CUP' ? ' (pagó en ' + escapeHtml(etiquetaDe(r.currency)) + ')' : '') + '</div>' +
           '<div class="meta">' + escapeHtml(r.producer_email || '') + (r.producer_phone ? ' · ' + escapeHtml(r.producer_phone) : '') +
             ' · ' + fechaHora(r.created_at) + ' · plan actual: ' + (PLAN_NAMES[r.current_plan] || r.current_plan || '—') + '</div>' +
           '<div class="meta">' + estado + '</div>' +

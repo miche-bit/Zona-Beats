@@ -1865,12 +1865,15 @@
     } catch { adminPago = { accounts: [], rates: [] }; }
   }
 
+  // QvaPay es el método de pago; su moneda se llama QUSD
+  const unidadDe = (r, code) => code === 'QVAPAY' ? 'QUSD' : ((r && r.label) || code);
+  const metodoDe = (r, code) => code === 'QVAPAY' ? 'QvaPay (QUSD)' : ((r && r.label) || code);
   function montoEnMoneda(cup, code) {
     const rate = adminPago.rates.find(r => r.code === code);
     if (!rate || code === 'CUP' || !rate.cupPerUnit) return formatCup(cup);
     const v = cup / rate.cupPerUnit;
     const dec = decimalesDe(code);
-    return fmt(v, dec) + ' ' + (rate.label || code);
+    return fmt(v, dec) + ' ' + unidadDe(rate, code);
   }
 
   // ---------- Pagar el plan con el saldo ----------
@@ -1976,7 +1979,7 @@
     const sel = $('plan-currency');
     sel.innerHTML = (monedas.length ? monedas : ['CUP']).map(m => {
       const r = adminPago.rates.find(x => x.code === m);
-      return '<option value="' + escapeHtml(m) + '">' + escapeHtml((r && r.label) || m) + '</option>';
+      return '<option value="' + escapeHtml(m) + '">' + escapeHtml(metodoDe(r, m)) + '</option>';
     }).join('');
     document.querySelectorAll('.month-opt').forEach(b => {
       const m = Number(b.dataset.m);
@@ -2096,7 +2099,7 @@
     const monedas = [...new Set(adminPago.accounts.map(a => a.currency))];
     $('hot-currency').innerHTML = (monedas.length ? monedas : ['CUP']).map(m => {
       const r = adminPago.rates.find(x => x.code === m);
-      return '<option value="' + escapeHtml(m) + '">' + escapeHtml((r && r.label) || m) + '</option>';
+      return '<option value="' + escapeHtml(m) + '">' + escapeHtml(metodoDe(r, m)) + '</option>';
     }).join('');
     hotModal.querySelectorAll('.week-opt').forEach(b => {
       b.classList.toggle('active', b.dataset.w === '1');
@@ -2228,7 +2231,7 @@
     const monedas = [...new Set(adminPago.accounts.map(a => a.currency))];
     $('verif-currency').innerHTML = (monedas.length ? monedas : ['CUP']).map(m => {
       const r = adminPago.rates.find(x => x.code === m);
-      return '<option value="' + escapeHtml(m) + '">' + escapeHtml((r && r.label) || m) + '</option>';
+      return '<option value="' + escapeHtml(m) + '">' + escapeHtml(metodoDe(r, m)) + '</option>';
     }).join('');
     $('verif-receipt-input').value = ''; $('verif-receipt-label').textContent = 'Adjuntar comprobante de pago'; $('verif-receipt-drop').classList.remove('has-file');
     $('verif-modal-box').dataset.paso = '1';

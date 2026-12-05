@@ -175,7 +175,7 @@
 
   function renderCurrencyOptions() {
     const usable = exchangeRates.filter(r => r.code === 'CUP' || r.cupPerUnit > 0);
-    currencySelect.innerHTML = usable.map(r => `<option value="${escapeHtml(r.code)}">${escapeHtml(r.label)}</option>`).join('');
+    currencySelect.innerHTML = usable.map(r => `<option value="${escapeHtml(r.code)}">${escapeHtml(nombreMetodo(r))}</option>`).join('');
     if (usable.some(r => r.code === selectedCurrency)) {
       currencySelect.value = selectedCurrency;
     } else {
@@ -198,7 +198,15 @@
     if (converted == null) return `${Number(priceCup || 0).toLocaleString('es')} CUP`;
     const decimals = ZBUI.decimales(currencyCode);
     const formatted = converted.toLocaleString('es', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
-    return `${formatted} ${rate.label}`;
+    return `${formatted} ${unidadMoneda(rate)}`;
+  }
+  // QvaPay es el método de pago; su moneda se llama QUSD. El precio se muestra con la moneda, no con el método.
+  function unidadMoneda(rate) {
+    return rate.code === 'QVAPAY' ? 'QUSD' : rate.label;
+  }
+  // En los selectores de método de pago: «QvaPay (QUSD)»
+  function nombreMetodo(rate) {
+    return rate.code === 'QVAPAY' ? 'QvaPay (QUSD)' : rate.label;
   }
 
   currencySelect.addEventListener('change', () => {
@@ -213,7 +221,7 @@
   function renderPaymentMethodsRail() {
     const usable = exchangeRates.filter(r => r.code === 'CUP' || r.cupPerUnit > 0);
     paymentMethodsList.innerHTML = usable.map(r =>
-      `<button type="button" class="payment-method-chip${r.code === selectedCurrency ? ' active' : ''}" data-code="${escapeHtml(r.code)}" aria-pressed="${r.code === selectedCurrency}">${escapeHtml(r.label)}</button>`
+      `<button type="button" class="payment-method-chip${r.code === selectedCurrency ? ' active' : ''}" data-code="${escapeHtml(r.code)}" aria-pressed="${r.code === selectedCurrency}">${escapeHtml(nombreMetodo(r))}</button>`
     ).join('');
     paymentMethodsList.querySelectorAll('.payment-method-chip').forEach((chip) => {
       chip.addEventListener('click', () => {
@@ -1287,10 +1295,11 @@
     const accountsForCurrency = paymentInfo.accounts.filter(a => a.currency === selectedCurrency);
     const qv = esPagoQvapay();
     modoQvapay(qv);
+    document.getElementById('buy-qvapay-aviso').hidden = !qv;
 
     modalAccounts.innerHTML = '';
     if (qv) {
-      modalAccounts.innerHTML = '<div class="modal-qvapay">Pago con tu saldo QvaPay. La licencia y los archivos se entregan en cuanto se confirma el pago.</div>';
+      modalAccounts.innerHTML = '<div class="modal-qvapay">Pagas en QUSD con tu saldo de QvaPay. La licencia y los archivos se entregan en cuanto QvaPay confirma el pago.</div>';
     } else if (!accountsForCurrency.length) {
       modalAccounts.innerHTML = `<div class="modal-no-accounts">Pago en ${escapeHtml(selectedCurrency)} no disponible por ahora. Elige otra moneda.</div>`;
     } else {
@@ -1344,7 +1353,7 @@
     tx.required = !qv; // un campo oculto y obligatorio impediría enviar el formulario
     document.querySelector('.modal-receipt-step').hidden = qv;
     document.getElementById('modal-instructions').innerHTML = qv
-      ? 'Al continuar, se abrirá QvaPay para completar el pago con tu saldo.'
+      ? 'Al pulsar «Ir a QvaPay a pagar» te llevamos a QvaPay para completar el pago en QUSD. Cuando termines, vuelves aquí.'
       : textoInstrucciones;
   }
   const txValido = () => String(document.getElementById('tx-ref-input').value || '').replace(/[^A-Za-z0-9]/g, '').length >= 4;
@@ -1364,7 +1373,7 @@
       orderSubmitBtn.textContent = 'Acepta los términos para continuar';
     } else {
       orderSubmitBtn.textContent = ready
-        ? (qv ? 'Pagar con QvaPay' : 'Enviar comprobante')
+        ? (qv ? 'Ir a QvaPay a pagar' : 'Enviar comprobante')
         : 'Completa tus datos';
     }
   }

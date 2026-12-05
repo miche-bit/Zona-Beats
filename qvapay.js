@@ -9,7 +9,8 @@ const crypto = require('crypto');
 
 const APP_ID = () => process.env.QVAPAY_APP_ID || '';
 const APP_SECRET = () => process.env.QVAPAY_APP_SECRET || '';
-const BASE = () => (process.env.QVAPAY_URL || 'https://qvapay.com/api/v2').replace(/\/+$/, '');
+// qvapay.com/api/v2 responde 405: la API vive en api.qvapay.com/v2
+const BASE = () => (process.env.QVAPAY_URL || 'https://api.qvapay.com/v2').replace(/\/+$/, '');
 const TOLERANCIA_SEG = 300;
 
 function activo() { return Boolean(APP_ID() && APP_SECRET()); }
@@ -45,8 +46,10 @@ async function crearFactura({ amount, description, remoteId, webhook, expireAt }
     const d = await res.json().catch(() => ({}));
     if (res.status === 429 || res.status >= 500) { ultimo = `QvaPay respondió ${res.status}`; continue; }
     if (!res.ok) throw new Error((d && (d.error || d.message)) ? String(d.error || d.message) : `QvaPay respondió ${res.status}`);
-    if (!d.url || !d.transaction_uuid) throw new Error('Respuesta inesperada de QvaPay');
-    return { url: String(d.url), uuid: String(d.transaction_uuid) };
+    // la documentación de QvaPay muestra el campo escrito «transation_uuid»: se aceptan las dos formas
+    const uuid = d.transaction_uuid || d.transation_uuid || d.uuid;
+    if (!d.url || !uuid) throw new Error('Respuesta inesperada de QvaPay');
+    return { url: String(d.url), uuid: String(uuid) };
   }
   throw new Error(ultimo || 'QvaPay no está disponible');
 }

@@ -9,6 +9,9 @@ if (!fs.existsSync(DB_DIR)) fs.mkdirSync(DB_DIR, { recursive: true });
 const db = new DatabaseSync(path.join(DB_DIR, 'app.db'));
 // Si otro proceso (una copia, una herramienta) tiene la base ocupada un instante, se espera en vez de fallar.
 db.exec('PRAGMA busy_timeout = 5000');
+// WAL: las lecturas (tienda, descargas) no esperan a las escrituras (ventas, subidas) ni a los backups.
+// Los backups usan VACUUM INTO y la restauración cierra la base y borra -wal/-shm, así que siguen funcionando igual.
+db.exec('PRAGMA journal_mode = WAL');
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS tracks (
@@ -771,5 +774,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS descargas (
 db.exec('CREATE INDEX IF NOT EXISTS idx_descargas_pedido ON descargas (order_id, archivo)');
 agregarCol('orders', 'descargas_extra', 'INTEGER DEFAULT 0');       // descargas que el admin volvió a habilitar
 agregarCol('orders', 'forense_at', "TEXT DEFAULT ''");              // cuándo quedaron listas las copias con marca forense
+
+// La moneda de QvaPay se llama QUSD: los retiros ya creados guardaban «QvaPay» como etiqueta (solo texto)
+db.exec("UPDATE producer_withdrawals SET currency_label = 'QUSD' WHERE currency = 'QVAPAY' AND currency_label != 'QUSD'");
 
 module.exports = db;
