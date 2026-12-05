@@ -24,6 +24,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { URL } = require('node:url');
 const zlib = require('node:zlib');
+const seoMod = require('./seo');
 
 const db = require('./db');
 const { issueStreamToken, validateStreamToken } = require('./streamAuth');
@@ -7361,42 +7362,24 @@ function escaparAtributo(v) {
   return String(v || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-// Cuando alguien comparte /?pista=ID por WhatsApp, la vista previa muestra la portada y el nombre del beat.
-function htmlConVistaPrevia(html, req, query) {
-  const perfil = db.prepare('SELECT artist_name, bio FROM profile WHERE id = 1').get() || {};
-  const base = baseUrlFrom(req);
-  let titulo = perfil.artist_name ? `${perfil.artist_name} · Zona Beats` : 'Zona Beats';
-  let descripcion = perfil.bio || 'Beats, licencias y colaboraciones.';
-  let imagen = perfil && fs.existsSync(path.join(UPLOADS_COVERS, String((db.prepare('SELECT avatar_filename FROM profile WHERE id = 1').get() || {}).avatar_filename || '-'))) ? `${base}/api/avatar?s=600` : '';
-  const idProd = Number(query && query.get('productor'));
-  if (idProd) {
-    const p = db.prepare('SELECT id, name, bio, avatar_filename FROM producers WHERE id = ? AND approved = 1 AND active = 1').get(idProd);
-    if (p) {
-      const n = db.prepare("SELECT COUNT(*) as c FROM tracks WHERE producer_id = ? AND approval_status = 'approved' AND sold = 0 AND is_pack = 0 AND is_playlist = 0").get(p.id).c;
-      titulo = `${p.name} · beats en Zona Beats`;
-      descripcion = (p.bio ? String(p.bio).slice(0, 150) + ' · ' : '') + `${n} beat${n === 1 ? '' : 's'} a la venta`;
-      if (p.avatar_filename) imagen = `${base}/api/producer/avatar/${p.id}?s=600`;
-    }
-  }
-  const id = Number(query && query.get('pista'));
-  if (id) {
-    const t = db.prepare(`SELECT t.id, t.title, t.genre, t.cover_filename, t.approval_status, p.name as producer_name
-                          FROM tracks t LEFT JOIN producers p ON p.id = t.producer_id WHERE t.id = ?`).get(id);
-    if (t && t.approval_status === 'approved') {
-      titulo = `${t.title}${t.producer_name ? ' · prod. ' + t.producer_name : ''}`;
-      descripcion = `${t.genre ? t.genre + ' · ' : ''}Escúchalo en Zona Beats`;
-      if (t.cover_filename) imagen = `${base}/api/cover/${t.id}?s=600`;
-    }
-  }
-  const metas = [
-    `<meta name="description" content="${escaparAtributo(descripcion)}">`,
-    `<meta property="og:type" content="website">`,
-    `<meta property="og:title" content="${escaparAtributo(titulo)}">`,
-    `<meta property="og:description" content="${escaparAtributo(descripcion)}">`,
-    imagen ? `<meta property="og:image" content="${escaparAtributo(imagen)}">` : '',
-    `<meta name="twitter:card" content="summary_large_image">`,
-  ].filter(Boolean).join('\n');
-  return html.replace('<!--OG-->', metas);
+// Etiquetas para Google y para las vistas previas (WhatsApp, Facebook): título, descripción, canonical,
+// Open Graph y datos estructurados de cada página. La lógica está en seo.js.
+const archivoExisteEn = (nombre) => Boolean(nombre) && fs.existsSync(path.join(UPLOADS_COVERS, String(nombre)));
+const seo = seoMod.crear(db, {
+  coverExiste: (t) => archivoExisteEn(t.cover_filename),
+  avatarProductorExiste: (p) => archivoExisteEn(p.avatar_filename),
+  avatarTiendaExiste: () => archivoExisteEn((db.prepare('SELECT avatar_filename FROM profile WHERE id = 1').get() || {}).avatar_filename),
+  // precios de las licencias que se pueden comprar ya (con la promoción activa), en CUP
+  preciosVenta: (t) => {
+    try {
+      const pub = conLicenciasDeVenta(t, descuentoActivo(), new Map([[t.id, filaOriginalidad(t.id) || null]]));
+      return pub.licenses.filter(l => l.venta === 'ok' || l.venta === 'suplemento').map(l => Number(l.price_cup)).filter(n => n > 0);
+    } catch { return []; }
+  },
+  resenas: (id) => resumenResenas('track_id', id),
+});
+function htmlConVistaPrevia(html, req, query, ruta) {
+  return seo.aplicar(html, req, query, ruta);
 }
 
 // ---- Archivos de la interfaz: comprimidos y con ETag ----
@@ -7439,6 +7422,22 @@ function leerEstatico(filePath, cb) {
   });
 }
 
+function enviarTienda(req, res, query, estado) {
+  fs.readFile(path.join(STATIC_DIRS[''], 'index.html'), 'utf8', (err, html) => {
+    if (err) return sendJSON(res, 404, { error: 'No encontrado' });
+    let out = html;
+    try { out = htmlConVistaPrevia(html, req, query, estado === 404 ? 'no-existe' : ''); } catch (e) { console.error('Vista previa:', e.message); }
+    const cab = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' };
+    if (estado === 404) {
+      cab['X-Robots-Tag'] = 'noindex';
+      const cuerpo = Buffer.from(out, 'utf8');
+      res.writeHead(404, { ...cab, 'Content-Length': cuerpo.length });
+      return res.end(cuerpo);
+    }
+    responderComprimible(req, res, cab, Buffer.from(out, 'utf8'));
+  });
+}
+
 function serveStatic(req, res, pathname, query) {
   let baseDir = STATIC_DIRS[''];
   let relativePath = pathname;
@@ -7448,18 +7447,26 @@ function serveStatic(req, res, pathname, query) {
   }
   const legal = { '/terminos': 'terminos.html', '/privacidad': 'privacidad.html', '/denunciar': 'denunciar.html' }[pathname.replace(/\/$/, '')];
   if (legal) return sendFile(res, path.join(STATIC_DIRS[''], legal), 'text/html; charset=utf-8');
+  // robots.txt y sitemap.xml para los buscadores (se arman con el catálogo de ese momento)
+  if (pathname === '/robots.txt') {
+    return responderComprimible(req, res, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }, Buffer.from(seo.robots(req), 'utf8'));
+  }
+  if (pathname === '/sitemap.xml') {
+    let xml;
+    try { xml = seo.sitemap(req); } catch (e) { console.error('Sitemap:', e.message); return sendJSON(res, 500, { error: 'Error interno' }); }
+    return responderComprimible(req, res, { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }, Buffer.from(xml, 'utf8'));
+  }
   const perfilCompartido = pathname.match(/^\/productor\/(\d+)\/?$/);
-  if (pathname === '/' || pathname === '/index.html' || perfilCompartido) {
+  // dirección limpia de cada beat: /beat/12-flow-state (el texto después del número es decorativo)
+  const beatCompartido = pathname.match(/^\/beat\/(\d+)(?:-[a-z0-9-]*)?\/?$/);
+  if (pathname === '/' || pathname === '/index.html' || perfilCompartido || beatCompartido) {
     if (perfilCompartido) query = new URLSearchParams({ productor: perfilCompartido[1] });
-    return fs.readFile(path.join(STATIC_DIRS[''], 'index.html'), 'utf8', (err, html) => {
-      if (err) return sendJSON(res, 404, { error: 'No encontrado' });
-      let out = html;
-      try { out = htmlConVistaPrevia(html, req, query); } catch (e) { console.error('Vista previa:', e.message); }
-      responderComprimible(req, res, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }, Buffer.from(out, 'utf8'));
-    });
+    if (beatCompartido) query = new URLSearchParams({ pista: beatCompartido[1] });
+    return enviarTienda(req, res, query, 200);
   }
 
   if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     baseDir = STATIC_DIRS['/admin'];
     relativePath = pathname.replace(/^\/admin/, '') || '/index.html';
   } else if (pathname === '/productores' || pathname.startsWith('/productores/')) {
@@ -7474,6 +7481,9 @@ function serveStatic(req, res, pathname, query) {
   }
 
   leerEstatico(filePath, (err, entrada) => {
+    // en la tienda, una dirección que no existe responde 404 (con la tienda dentro, para que el visitante
+    // pueda seguir): antes respondía 200 y Google lo contaba como página duplicada
+    if (err && baseDir === STATIC_DIRS['']) return enviarTienda(req, res, new URLSearchParams(), 404);
     if (err) {
       fs.readFile(path.join(baseDir, 'index.html'), (err2, indexData) => {
         if (err2) return sendJSON(res, 404, { error: 'No encontrado' });
@@ -7522,6 +7532,8 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname;
 
   if (esHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
+  const destinoCanonico = seoMod.redireccionCanonica(req, pathname, url.search);
+  if (destinoCanonico) { res.writeHead(301, { Location: destinoCanonico, 'Cache-Control': 'public, max-age=3600' }); return res.end(); }
   try {
     if (pathname.startsWith('/api/')) {
       const origen = origenDelPedido(req);

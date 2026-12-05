@@ -84,7 +84,7 @@
     const { profile } = await res.json();
     document.getElementById('artist-name').textContent = profile.artist_name || 'Zona Beats';
     document.getElementById('artist-bio').textContent = profile.bio || '';
-    document.title = profile.artist_name ? `${profile.artist_name} · Zona Beats` : 'Zona Beats';
+    // el título de la pestaña lo pone el servidor para cada página (beat, productor, portada): es el que lee Google
     if (profile.avatar_filename) {
       const avatarImg = document.getElementById('avatar');
       avatarImg.src = '/api/avatar?s=300&_=' + Date.now();
@@ -972,7 +972,10 @@
   // ---------- Descripción y Compartir ----------
   const descOverlay = document.getElementById('desc-overlay');
   let descTrack = null;
-  function enlacePista(track) { return location.origin + '/?pista=' + track.id; }
+  // dirección limpia de cada beat (la que Google indexa): /beat/12-flow-state
+  const slugPista = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'beat';
+  function enlacePista(track) { return location.origin + '/beat/' + track.id + '-' + slugPista(track.title); }
   function abrirDescripcion(track, conReproducir) {
     descTrack = track;
     const cover = document.getElementById('desc-cover');
@@ -1041,9 +1044,11 @@
 
   // Enlace compartido: /?pista=ID abre esa pista
   async function abrirPistaCompartida() {
-    const id = Number(new URLSearchParams(location.search).get('pista'));
+    const m = location.pathname.match(/^\/beat\/(\d+)/);
+    const id = m ? Number(m[1]) : Number(new URLSearchParams(location.search).get('pista'));
     if (!id) return;
-    history.replaceState(null, '', location.pathname);
+    // /beat/ID se deja en la barra: es la dirección que se comparte y la que tiene Google
+    if (!m) history.replaceState(null, '', location.pathname);
     let track = (tracksBySection.catalog || []).find(t => t.id === id);
     let seccion = 'catalog';
     if (!track) {
@@ -1941,6 +1946,9 @@
     revisarCompras();
     loadHots();
     await loadTracksForSection('catalog');
+    // /?q=trap: búsqueda directa (Google puede mostrar la caja de búsqueda de la tienda)
+    const q = (new URLSearchParams(location.search).get('q') || '').trim().slice(0, 80);
+    if (q) { searchInput.value = q; searchInput.dispatchEvent(new Event('input')); }
     abrirPistaCompartida();
     abrirProductorCompartido();
   }
